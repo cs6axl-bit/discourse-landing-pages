@@ -1,0 +1,8 @@
+*.gem
+*.rbc
+.bundle
+coverage/*
+pkg/*
+.DS_Store
+node_modules
+tmp/*
