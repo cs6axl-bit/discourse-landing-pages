@@ -3,24 +3,3 @@ plugins:
   landing_pages_enabled:
     default: false
     client: false
-
-  # Optional real photo for the hero area of the health-coach-call page.
-  # Leave blank to use the built-in inline SVG illustration (no external request).
-  landing_pages_hcc_hero_image_url:
-    default: ""
-    client: false
-
-  # Optional real photo of the coach. Blank => inline SVG avatar.
-  landing_pages_hcc_coach_image_url:
-    default: ""
-    client: false
-
-  landing_pages_hcc_coach_name:
-    default: "Coach Marcus Hale"
-    client: false
-
-  # Name of the URL query param that carries the visitor's phone number
-  # (e.g. /lp/health-coach-call?phone=+15551234567).
-  landing_pages_hcc_phone_param:
-    default: "phone"
-    client: false

@@ -1,104 +1,120 @@
 # discourse-landing-pages
 
-Hosts self-contained marketing / landing pages inside Discourse at a dedicated
-URL (`/lp/<slug>`), bypassing the Ember frontend — same engine-mount technique as
-`discourse-content-redirector` and `discourse-esp-webhooks`.
+Hosts marketing / landing pages inside Discourse at `/lp/<slug>`, bypassing the
+Ember frontend (raw HTML, engine mounted via `Discourse::Application.routes.append`
+— same technique as `discourse-content-redirector` / `discourse-esp-webhooks`).
 
-Every **visit** and every **"request a call" lead** is logged to Postgres,
-including **all URL params** the visitor arrived with, user agent, referrer, IP
-and time spent on the page before clicking.
+Pages are **stored in Postgres and edited from the admin UI**
+(`/admin/plugins/landing-pages`). Every **visit** and every **"request a call"
+lead** is logged, including **all URL params** the visitor arrived with, user
+agent, referrer, IP and time-on-page before the click.
 
 ## Install
 
-1. Copy this folder to `discourse/plugins/discourse-landing-pages`.
-2. Rebuild the app (or in a dev env: `bin/rails db:migrate`).
-3. In **Admin → Settings → Plugins**, enable `landing_pages_enabled`.
+1. Copy to `discourse/plugins/discourse-landing-pages`, rebuild (dev:
+   `bin/rails db:migrate`).
+2. **Admin → Settings → Plugins** → enable `landing_pages_enabled` (global master
+   switch — off ⇒ every `/lp/*` route 404s).
+3. On first boot the built-in **`health-coach-call`** page is seeded (disabled).
+   **Admin → Plugins → Landing Pages** → select it → toggle **Enabled** → Save.
 
-## Pages
+## Admin editor — `/admin/plugins/landing-pages`
 
-| Slug | URL | Purpose |
-|---|---|---|
-| `health-coach-call` | `/lp/health-coach-call` | Free consultation call with a professional health coach (aimed at men 50+). |
+Left: page list (slug, enabled dot, `Nv · Nl` visit/lead counts). Right: editor.
 
-Example campaign URL:
+Per page you control:
 
-```
-https://your-forum.com/lp/health-coach-call?phone=+15551234567&utm_source=fb&utm_campaign=men50&sub1=abc
-```
+| field | notes |
+|---|---|
+| **slug** | `a-z 0-9 -`, immutable after create. URL is `/lp/<slug>`. |
+| **title** | `<title>` tag |
+| **enabled** | public switch (needs `landing_pages_enabled` on as well) |
+| **robots meta** | default `noindex,nofollow`; also sets `X-Robots-Tag` |
+| **phone URL param** | which arrival query param holds the visitor's phone (default `phone`) |
+| **call interests** | key + label rows; the only values accepted when a visitor submits interests |
+| **HTML body** | everything inside `<body>`, including your own `<style>` |
 
-- The `phone` param (name configurable via `landing_pages_hcc_phone_param`) is what
-  the confirmation screen shows back ("we'll call •••••1234") and what gets stored
-  on the lead. If it's absent, the confirmation screen asks for a number.
-- **All** query params are stored as JSON on both the visit and the lead row.
+Buttons: **Save**, **Preview** (`/lp/<slug>?lp_preview=1` — admin-only, not
+logged), **Reset to template** (built-in pages only — restores HTML body +
+interests), **Delete** (keeps the visit/lead logs).
 
-## Visitor flow
+### HTML body contract
 
-1. `GET /lp/health-coach-call?…` → one row in **`landing_page_visits`** (all params,
-   UA, referrer, IP, crawler flag).
-2. Visitor taps **"Yes, I'd like a call"** → one row in **`landing_page_leads`**
-   (`status = requested`, `time_on_page_ms`, params copied from the visit). This
-   happens even if they never continue.
-3. Visitor ticks interests (male performance, weight loss, diabetes, brain fog, …)
-   and submits → same lead row updated (`status = interests_submitted`,
-   `interests`, `interests_at`).
+The server wraps your body in `<!doctype><html><head>…</head><body> … </body>`
+and appends a fixed **lead-capture `<script>`** (not editable). Your body must
+provide the hooks it drives:
 
-## Tables
+- `#lp-widget` — wrapper scrolled into view
+- `#lp-start` / `#lp-interests` / `#lp-done` — the three panels (`.hidden` toggled)
+- a button with `onclick="lpStart()"` (records the click → `landing_page_leads`)
+- inside `#lp-interests`: the `{{interests_checkboxes}}` and `{{phone_line}}`
+  placeholders, plus a button with `onclick="lpSendInterests()"`
+- `input.lp-int` checkboxes come from `{{interests_checkboxes}}`; an optional
+  `#lp-phone` field comes from `{{phone_line}}` when no phone arrived
 
-### `landing_page_visits` — one row per page view
-`visit_token`, `page_slug`, `landing_url`, `query_string`, `url_params` (jsonb),
-`referrer`, `user_agent`, `ip`, `is_crawler`, `discourse_user_id`, `created_at`.
+**Placeholders** substituted per request: `{{interests_cards}}`,
+`{{interests_checkboxes}}`, `{{phone_line}}`, `{{visit_token}}`, `{{title}}`.
 
-### `landing_page_leads` — one row per "request a call" click
-`lead_token`, `visit_token`, `visit_id`, `page_slug`, `status`
-(`requested` → `interests_submitted`), `phone`, `interests` (CSV),
-`time_on_page_ms`, `url_params` (jsonb), `query_string`, `landing_url`,
-`referrer`, `user_agent`, `ip`, `discourse_user_id`, `created_at`,
-`interests_at`, `updated_at`.
+"Reset to template" always recovers a known-good body for the built-in pages.
 
-Inspect:
+## Visitor flow & logging
+
+1. `GET /lp/<slug>?phone=+1555…&utm_source=fb&…` → one row in
+   **`landing_page_visits`** (all params as `url_params` jsonb, UA, referrer, IP,
+   crawler flag). Preview requests are **not** logged.
+2. Visitor taps the call button → one row in **`landing_page_leads`**
+   (`status=requested`, `time_on_page_ms`, params copied from the visit) — logged
+   even if they never pick interests.
+3. Visitor ticks interests + submits → same lead row updated
+   (`status=interests_submitted`, `interests` CSV, `interests_at`).
+
+### Tables
+
+- **`landing_pages`** — the editable pages (`slug`, `title`, `enabled`, `robots`,
+  `phone_param`, `interests` jsonb, `html_body`, `config` jsonb, audit columns).
+- **`landing_page_visits`** — `visit_token`, `page_slug`, `landing_url`,
+  `query_string`, `url_params` (jsonb), `referrer`, `user_agent`, `ip`,
+  `is_crawler`, `discourse_user_id`, `created_at`.
+- **`landing_page_leads`** — `lead_token`, `visit_token`, `visit_id`, `page_slug`,
+  `status`, `phone`, `interests` (CSV), `time_on_page_ms`, `url_params` (jsonb),
+  `query_string`, `landing_url`, `referrer`, `user_agent`, `ip`,
+  `discourse_user_id`, `created_at`, `interests_at`, `updated_at`.
 
 ```sql
 SELECT id, page_slug, status, phone, interests, time_on_page_ms,
        url_params, created_at, interests_at
-FROM landing_page_leads
-ORDER BY id DESC
-LIMIT 50;
+FROM landing_page_leads ORDER BY id DESC LIMIT 50;
 ```
 
-## Admin JSON (logged-in admin only)
+## Endpoints
 
-- `GET /lp/_admin/leads.json`
-- `GET /lp/_admin/visits.json`
-
-Returns the latest 500 rows. Anonymous / non-admin requests get a 404.
+| method | path | |
+|---|---|---|
+| GET | `/lp/:slug` | the page (`?lp_preview=1` for admins) |
+| POST | `/lp/:slug/lead` | records the call click |
+| POST | `/lp/:slug/lead/:token/interests` | records selected interests |
+| GET | `/lp/_admin/visits.json` · `/lp/_admin/leads.json` | latest 500 rows, admin only |
+| — | `/admin/plugins/landing-pages` + `/admin/landing-pages*.json` | the editor (admin only) |
 
 ## Settings
 
 | Setting | Default | Notes |
 |---|---|---|
-| `landing_pages_enabled` | `false` | Master switch. Off → all routes 404. |
-| `landing_pages_hcc_hero_image_url` | `""` | Optional hero photo URL. Blank → inline SVG (no external request). |
-| `landing_pages_hcc_coach_image_url` | `""` | Optional coach photo URL. Blank → inline SVG avatar. |
-| `landing_pages_hcc_coach_name` | `Coach Marcus Hale` | Name shown in the "Your coach" card. |
-| `landing_pages_hcc_phone_param` | `phone` | Query-param name that carries the visitor's phone number. |
+| `landing_pages_enabled` | `false` | global master switch |
 
-## Adding another landing page
+Everything else (title, images, copy, robots, interests, per-page enable) is
+per-page in the editor. Images: put real `<img src="…">` straight in the HTML
+body, or keep the built-in inline SVGs (no external requests).
 
-1. Add an entry to `LandingPages::PAGES` in
-   [`lib/landing_pages/registry.rb`](lib/landing_pages/registry.rb) keyed by a new
-   slug, with its `:title`, `:phone_param` and `:interests` list.
-2. Add a page module with a `.html(ctx)` method (copy
-   [`lib/landing_pages/health_coach_call_page.rb`](lib/landing_pages/health_coach_call_page.rb)).
-3. Add the slug → module branch in `LandingPages.render_html`.
+## Adding a landing page
 
-No new routes or migrations needed — `/lp/<new-slug>` and the lead endpoints work
-automatically, and leads/visits are logged to the same tables (distinguished by
-`page_slug`).
+Just click **New page** in the editor — pick a slug, edit the HTML (start from the
+pre-filled widget skeleton), add interests, enable. No code, routes or migrations.
 
-## Notes
+## Notes / deferred
 
-- Pages send `X-Robots-Tag: noindex` and a `noindex,nofollow` meta tag by default.
-  Remove both in the page module if you want the page indexed.
-- Phone is taken from the arrival URL param only. A Discourse-user phone lookup
-  can be added later behind a setting.
-- Lead notifications (email/Slack) are out of scope for this version.
+- `html_body` is raw admin-authored HTML/CSS on the forum origin. The editor is
+  **admin-only** (not moderators); body capped at 512 KB; `noindex` is the default.
+- Phone comes from the arrival URL param only.
+- Deferred: HTML version history, duplicate-page button, in-editor iframe preview,
+  lead notifications.

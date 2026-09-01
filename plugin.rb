@@ -1,19 +1,26 @@
 # frozen_string_literal: true
 
 # name: discourse-landing-pages
-# about: Hosts self-contained marketing/landing pages at /lp/<slug>, bypassing the Ember frontend. Logs every visit and every "request a call" lead (with all arrival URL params) to Postgres.
-# version: 0.1.0
+# about: Hosts marketing/landing pages at /lp/<slug>, editable from the admin UI. Logs every visit and every "request a call" lead (with all arrival URL params) to Postgres.
+# version: 0.2.0
 # authors: you
 
 enabled_site_setting :landing_pages_enabled
+
+register_asset "stylesheets/landing-pages.scss"
+
+# Admin editor under /admin/plugins (label from client locale: js.landing_pages.title)
+add_admin_route "landing_pages.title", "landing-pages"
 
 after_initialize do
   require "json"
   require "base64"
   require "securerandom"
 
-  require_relative "lib/landing_pages/registry"
-  require_relative "lib/landing_pages/health_coach_call_page"
+  require_relative "lib/landing_pages/default_templates"
+  require_relative "lib/landing_pages/renderer"
+  require_relative "lib/landing_pages/store"
+  require_relative "app/models/landing_pages/page"
 
   # ---------------------------------------------------------------------------
   # Module / Engine
@@ -57,26 +64,32 @@ after_initialize do
       return not_found unless SiteSetting.landing_pages_enabled
 
       slug = params[:slug].to_s
-      page = ::LandingPages.page(slug)
+      page = ::LandingPages::Store.find(slug)
       return not_found unless page
+
+      # Admins can preview a disabled page with ?lp_preview=1 (not logged).
+      preview = params[:lp_preview].to_s == "1" && admin?
+      return not_found unless page.enabled || preview
 
       arrival = request.query_parameters || {}
       visit_token = ::LandingPages.gen_token
 
-      begin
-        DB.exec(<<~SQL, bind_visit(slug, visit_token, arrival))
-          INSERT INTO landing_page_visits
-            (visit_token, page_slug, landing_url, query_string, url_params,
-             referrer, user_agent, ip, is_crawler, discourse_user_id, created_at)
-          VALUES
-            (:visit_token, :page_slug, :landing_url, :query_string, CAST(:url_params AS jsonb),
-             :referrer, :user_agent, :ip, :is_crawler, :discourse_user_id, NOW())
-        SQL
-      rescue => e
-        Rails.logger.warn("[#{::LandingPages::PLUGIN_NAME}] visit insert failed: #{e.class}: #{e.message}")
+      unless preview
+        begin
+          DB.exec(<<~SQL, bind_visit(slug, visit_token, arrival))
+            INSERT INTO landing_page_visits
+              (visit_token, page_slug, landing_url, query_string, url_params,
+               referrer, user_agent, ip, is_crawler, discourse_user_id, created_at)
+            VALUES
+              (:visit_token, :page_slug, :landing_url, :query_string, CAST(:url_params AS jsonb),
+               :referrer, :user_agent, :ip, :is_crawler, :discourse_user_id, NOW())
+          SQL
+        rescue => e
+          Rails.logger.warn("[#{::LandingPages::PLUGIN_NAME}] visit insert failed: #{e.class}: #{e.message}")
+        end
       end
 
-      phone_param = ::LandingPages.phone_param_for(slug)
+      phone_param = ::LandingPages::Store.phone_param_for(page)
       phone_value = arrival[phone_param].to_s
 
       ctx = {
@@ -86,17 +99,14 @@ after_initialize do
         params_json: JSON.generate(arrival),
         phone_present: phone_value.present?,
         phone_hint: phone_value.present? ? ::LandingPages.mask_phone(phone_value) : nil,
-        coach_name: SiteSetting.landing_pages_hcc_coach_name,
-        hero_image_url: SiteSetting.landing_pages_hcc_hero_image_url,
-        coach_image_url: SiteSetting.landing_pages_hcc_coach_image_url,
-        interests: page[:interests],
+        preview: preview,
       }
 
-      html = ::LandingPages.render_html(slug, ctx)
+      html = ::LandingPages::Renderer.document(page, ctx)
       return not_found if html.blank?
 
       no_store!
-      response.headers["X-Robots-Tag"] = "noindex, nofollow"
+      response.headers["X-Robots-Tag"] = page.robots.to_s.include?("noindex") ? "noindex, nofollow" : "all"
       response.headers["Content-Type"] = "text/html; charset=utf-8"
       render html: html.html_safe
     rescue => e
@@ -111,11 +121,12 @@ after_initialize do
       return render(json: { ok: false }, status: 404) unless SiteSetting.landing_pages_enabled
 
       slug = params[:slug].to_s
-      return render(json: { ok: false }, status: 404) unless ::LandingPages.page(slug)
+      page = ::LandingPages::Store.find(slug)
+      return render(json: { ok: false }, status: 404) unless page
 
       lead_token  = ::LandingPages.gen_token
       visit_token = params[:visit_token].to_s.presence
-      phone_key   = ::LandingPages.phone_param_for(slug)
+      phone_key   = ::LandingPages::Store.phone_param_for(page)
       time_ms     = params[:time_on_page_ms].to_s[/\A\d{1,9}\z/] ? params[:time_on_page_ms].to_i : nil
 
       row = nil
@@ -185,9 +196,10 @@ after_initialize do
 
       slug  = params[:slug].to_s
       token = params[:token].to_s
-      return render(json: { ok: false }, status: 404) unless ::LandingPages.page(slug)
+      page  = ::LandingPages::Store.find(slug)
+      return render(json: { ok: false }, status: 404) unless page
 
-      interests = ::LandingPages.sanitize_interests(slug, params[:interests]).join(",")
+      interests = ::LandingPages::Store.sanitize_interests(page, params[:interests]).join(",")
       phone     = params[:phone].to_s.strip[0, ::LandingPages::MAX_PHONE_LEN]
 
       begin
@@ -320,4 +332,27 @@ after_initialize do
   Discourse::Application.routes.append do
     mount ::LandingPages::Engine, at: "/lp"
   end
+
+  # ---------------------------------------------------------------------------
+  # Admin editor (/admin/plugins/landing-pages) — same pattern as
+  # discourse-digest-campaigns / discourse-esp-webhooks.
+  # ---------------------------------------------------------------------------
+
+  Discourse::Application.routes.append do
+    get "/admin/plugins/landing-pages" => "admin/plugins#index", constraints: StaffConstraint.new
+
+    namespace :admin do
+      get    "/landing-pages.json"           => "landing_pages#index"
+      post   "/landing-pages.json"           => "landing_pages#create"
+      get    "/landing-pages/:id.json"       => "landing_pages#show"
+      put    "/landing-pages/:id.json"       => "landing_pages#update"
+      delete "/landing-pages/:id.json"       => "landing_pages#destroy"
+      post   "/landing-pages/:id/reset.json" => "landing_pages#reset"
+    end
+  end
+
+  require_relative "app/controllers/admin/landing_pages_controller"
+
+  # Seed built-in templates (only creates missing rows — never overwrites edits).
+  ::LandingPages::Page.seed!
 end

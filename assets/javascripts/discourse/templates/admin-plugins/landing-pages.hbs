@@ -1,0 +1,147 @@
+<section class="admin-container landing-pages-admin">
+  <h1>Landing Pages</h1>
+
+  <div class="lp-layout">
+    <aside class="lp-list">
+      <button type="button" class="btn btn-primary lp-new" {{on "click" this.newPage}}>
+        + New page
+      </button>
+
+      <ul>
+        {{#each this.pages as |page|}}
+          <li
+            class="lp-list__item {{if (eq page.id this.selectedId) 'is-active'}}"
+            role="button"
+            {{on "click" (fn this.selectPage page.id)}}
+          >
+            <span class="lp-dot {{if page.enabled 'on' 'off'}}"></span>
+            <span class="lp-list__slug">{{page.slug}}</span>
+            <span class="lp-list__counts">{{page.visits}}v · {{page.leads}}l</span>
+          </li>
+        {{else}}
+          <li class="lp-list__empty">No landing pages yet.</li>
+        {{/each}}
+      </ul>
+    </aside>
+
+    <div class="lp-editor">
+      {{#if this.loaded}}
+        {{#if this.error}}
+          <div class="alert alert-error">{{this.error}}</div>
+        {{/if}}
+        {{#if this.notice}}
+          <div class="alert alert-success">{{this.notice}}</div>
+        {{/if}}
+
+        <div class="control-group">
+          <label>Slug</label>
+          {{#if this.isNew}}
+            <Input @value={{this.slug}} placeholder="my-page" />
+            <div class="help">
+              Lower-case letters, numbers and dashes; cannot be changed later. Served at
+              <code>{{this.baseUrl}}/lp/&lt;slug&gt;</code>.
+            </div>
+          {{else}}
+            <code>{{this.slug}}</code>
+            &nbsp;<a href="{{this.baseUrl}}/lp/{{this.slug}}" target="_blank" rel="noopener">open</a>
+          {{/if}}
+        </div>
+
+        <div class="control-group">
+          <label>Title <span class="help-inline">(browser tab)</span></label>
+          <Input @value={{this.title}} />
+        </div>
+
+        <div class="control-group">
+          <label class="lp-checkbox">
+            <Input @type="checkbox" @checked={{this.enabled}} />
+            Enabled (public) — also needs the <code>landing_pages_enabled</code> site setting on.
+          </label>
+        </div>
+
+        <div class="control-group lp-inline">
+          <div>
+            <label>robots meta</label>
+            <Input @value={{this.robots}} />
+          </div>
+          <div>
+            <label>phone URL param</label>
+            <Input @value={{this.phoneParam}} />
+          </div>
+        </div>
+
+        <div class="control-group">
+          <label>Call interests</label>
+          <div class="help">
+            Keys must be <code>a-z 0-9 _</code>. They render as the page checkboxes
+            (<code>interests_checkboxes</code>) and topic list (<code>interests_cards</code>),
+            and are the only values accepted when a visitor submits interests.
+          </div>
+          <table class="lp-interests">
+            <tbody>
+              {{#each this.interests as |it|}}
+                <tr>
+                  <td><Input @value={{it.key}} placeholder="weight_loss" /></td>
+                  <td><Input @value={{it.label}} placeholder="Weight loss & metabolism" /></td>
+                  <td>
+                    <button
+                      type="button"
+                      class="btn btn-default btn-small"
+                      {{on "click" (fn this.removeInterest it)}}
+                    >✕</button>
+                  </td>
+                </tr>
+              {{/each}}
+            </tbody>
+          </table>
+          <button type="button" class="btn btn-default btn-small" {{on "click" this.addInterest}}>
+            + Add interest
+          </button>
+        </div>
+
+        <div class="control-group">
+          <label>HTML body</label>
+          <div class="help">
+            Everything inside <code>&lt;body&gt;</code> — include your own <code>&lt;style&gt;</code>.
+            The server adds the doctype/head and the fixed lead-capture script.
+            Available placeholders: <code>{{this.placeholderHint}}</code>.
+            The call widget needs: a <code>#lp-widget</code> wrapper containing
+            <code>#lp-start</code> / <code>#lp-interests</code> / <code>#lp-done</code> panels;
+            a button with <code>onclick="lpStart()"</code>; the <code>interests_checkboxes</code>
+            and <code>phone_line</code> placeholders inside <code>#lp-interests</code>; and a
+            button with <code>onclick="lpSendInterests()"</code>. Use
+            <strong>Reset to template</strong> to recover a known-good body.
+          </div>
+          <Textarea @value={{this.htmlBody}} class="lp-html" spellcheck="false" />
+        </div>
+
+        <div class="lp-actions">
+          <button type="button" class="btn btn-primary" disabled={{this.saving}} {{on "click" this.save}}>
+            {{if this.isNew "Create" "Save"}}
+          </button>
+          {{#if this.canPreview}}
+            <button type="button" class="btn btn-default" {{on "click" this.openPreview}}>Preview</button>
+          {{/if}}
+          {{#if this.resettable}}
+            <button
+              type="button"
+              class="btn btn-default"
+              disabled={{this.saving}}
+              {{on "click" this.resetTemplate}}
+            >Reset to template</button>
+          {{/if}}
+          {{#unless this.isNew}}
+            <button
+              type="button"
+              class="btn btn-danger"
+              disabled={{this.saving}}
+              {{on "click" this.destroyPage}}
+            >Delete</button>
+          {{/unless}}
+        </div>
+      {{else}}
+        <p class="lp-placeholder">Select a page on the left, or create a new one.</p>
+      {{/if}}
+    </div>
+  </div>
+</section>

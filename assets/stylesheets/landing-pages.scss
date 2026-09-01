@@ -1,0 +1,168 @@
+.landing-pages-admin {
+  .lp-layout {
+    display: grid;
+    grid-template-columns: 240px 1fr;
+    gap: 22px;
+    align-items: start;
+
+    @media (max-width: 900px) {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .lp-list {
+    .lp-new {
+      width: 100%;
+      margin-bottom: 10px;
+    }
+
+    ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      border: 1px solid var(--primary-low);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+
+    &__item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 10px;
+      cursor: pointer;
+      border-bottom: 1px solid var(--primary-low);
+      font-size: 0.92em;
+
+      &:last-child {
+        border-bottom: 0;
+      }
+
+      &:hover {
+        background: var(--primary-very-low);
+      }
+
+      &.is-active {
+        background: var(--tertiary-low);
+      }
+    }
+
+    &__slug {
+      flex: 1 1 auto;
+      font-weight: 600;
+      word-break: break-all;
+    }
+
+    &__counts {
+      color: var(--primary-medium);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    &__empty {
+      padding: 12px;
+      color: var(--primary-medium);
+      font-style: italic;
+    }
+  }
+
+  .lp-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    flex: 0 0 auto;
+
+    &.on {
+      background: var(--success);
+    }
+    &.off {
+      background: var(--primary-low-mid);
+    }
+  }
+
+  .lp-editor {
+    .control-group {
+      margin-bottom: 18px;
+    }
+
+    label {
+      display: block;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+
+    .help {
+      color: var(--primary-medium);
+      font-size: 0.85em;
+      font-weight: normal;
+      margin-top: 4px;
+    }
+
+    .help-inline {
+      font-weight: normal;
+      color: var(--primary-medium);
+    }
+
+    input[type="text"],
+    .select-kit,
+    input.ember-text-field {
+      width: 100%;
+      max-width: 520px;
+    }
+  }
+
+  .lp-inline {
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+
+    > div {
+      flex: 1 1 200px;
+    }
+  }
+
+  .lp-checkbox {
+    font-weight: normal;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .lp-interests {
+    width: 100%;
+    max-width: 640px;
+    border-collapse: collapse;
+
+    td {
+      padding: 3px 4px 3px 0;
+      vertical-align: middle;
+    }
+
+    input[type="text"] {
+      width: 100%;
+    }
+  }
+
+  .lp-html {
+    width: 100%;
+    min-height: 480px;
+    font-family: var(--font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre;
+    tab-size: 2;
+  }
+
+  .lp-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+  }
+
+  .lp-placeholder {
+    color: var(--primary-medium);
+    font-style: italic;
+    padding: 20px 0;
+  }
+}
