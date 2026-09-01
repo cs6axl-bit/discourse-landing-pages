@@ -37,10 +37,13 @@ module LandingPages
       ::LandingPages::DEFAULT_TEMPLATES.each do |slug, tpl|
         next if exists?(slug: slug)
 
+        # Built-in pages seed ENABLED so a fresh install serves them at /lp/<slug>
+        # as soon as landing_pages_enabled is on. Admin-created pages still start
+        # disabled (see LandingPagesController#create).
         create!(
           slug: slug,
           title: tpl[:title],
-          enabled: false,
+          enabled: true,
           robots: tpl[:robots] || "noindex,nofollow",
           phone_param: tpl[:phone_param] || "phone",
           interests: tpl[:interests] || [],
