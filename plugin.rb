@@ -2,7 +2,7 @@
 
 # name: discourse-landing-pages
 # about: Hosts marketing/landing pages at /lp/<slug>, editable from the admin UI. Logs every visit and every "request a call" lead (with all arrival URL params) to Postgres.
-# version: 0.2.0
+# version: 0.3.0
 # authors: you
 
 enabled_site_setting :landing_pages_enabled
@@ -97,6 +97,7 @@ after_initialize do
         slug: slug,
         visit_token: visit_token,
         params_json: JSON.generate(arrival),
+        arrival: arrival,
         phone_present: phone_value.present?,
         phone_hint: phone_value.present? ? ::LandingPages.mask_phone(phone_value) : nil,
         preview: preview,

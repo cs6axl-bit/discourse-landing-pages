@@ -3,6 +3,8 @@
 require "erb"
 require "json"
 require "base64"
+require "uri"
+require "cgi"
 
 module LandingPages
   # Turns a stored LandingPages::Page row into a full HTML document:
@@ -34,6 +36,7 @@ module LandingPages
       }
 
       body = page.html_body.to_s.gsub(PLACEHOLDER_RE) { fragments[Regexp.last_match(1)] || "" }
+      body = attribute_links(body, ctx[:arrival] || {})
 
       # Hoist a leading <style>…</style> block into <head> so the document stays valid.
       head_style = ""
@@ -62,6 +65,37 @@ module LandingPages
         </body>
         </html>
       HTML
+    end
+
+    # Bridge attribution (2026-10-21): visitors from our emails arrive with ?email_id=<20 digits>&subid2=<u>-<t>-<id>.
+    # Carry them onto outbound offer links server-side (inline JS is blocked by the forum's CSP header):
+    #   hop.clickbank.net → extclid=<email_id> (read by the ClickBank S2S postback)
+    #   mweb*/maxweb* hosts → subid2 (same format our emails use; read by the MaxWeb postback)
+    #   primora-labs.com → email_id (kept in the Shopify order's landing URL)
+    # Numeric values only; links that already carry the key are left alone.
+    EMAIL_ID_RE = /\A[0-9]{6,32}\z/
+    SUBID2_RE = /\A[0-9-]{6,80}\z/
+
+    def attribute_links(body, arrival)
+      id = arrival["email_id"].to_s
+      return body unless id.match?(EMAIL_ID_RE)
+      s2 = arrival["subid2"].to_s
+      s2 = nil unless s2.match?(SUBID2_RE)
+      body.gsub(/href="(https?:\/\/[^"]+)"/) do
+        url = Regexp.last_match(1)
+        host = (URI.parse(CGI.unescapeHTML(url)).host rescue nil).to_s.downcase
+        key, val =
+          if host.match?(/(\A|\.)hop\.clickbank\.net\z/) then ["extclid", id]
+          elsif host.match?(/\A(mweb|maxweb)/) && s2 then ["subid2", s2]
+          elsif host.match?(/(\A|\.)primora-labs\.com\z/) then ["email_id", id]
+          end
+        if key.nil? || url.match?(/[?&;]#{key}=/)
+          %(href="#{url}")
+        else
+          sep = url.include?("?") ? "&amp;" : "?"
+          %(href="#{url}#{sep}#{key}=#{val}")
+        end
+      end
     end
 
     def preview_ribbon
