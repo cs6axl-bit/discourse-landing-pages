@@ -2,7 +2,7 @@
 
 # name: discourse-landing-pages
 # about: Hosts marketing/landing pages at /lp/<slug>, editable from the admin UI. Logs every visit and every "request a call" lead (with all arrival URL params) to Postgres.
-# version: 0.3.0
+# version: 0.4.0
 # authors: you
 
 enabled_site_setting :landing_pages_enabled
@@ -31,6 +31,25 @@ after_initialize do
     MOUNT_AT = "/lp"
     MAX_PARAMS_BYTES = 8_192
     MAX_PHONE_LEN = 64
+
+    # 0.4.0 no-JS lead form (POST /lp/:slug/form): accepted fields → max length. Stored in landing_page_leads.fields (jsonb).
+    FORM_FIELDS = {
+      "name" => 120, "email" => 200, "company" => 160, "role" => 120, "phone" => 64,
+      "best_time" => 80, "message" => 4_000,
+    }.freeze
+    FORM_STATES = %w[sent invalid error].freeze
+    FORM_MIN_SECONDS = 3      # faster than this after the page view = a bot
+    FORM_PER_IP_HOUR = 6      # submissions per IP per hour
+    EMAIL_RE = /\A[^@\s<>"]+@[^@\s<>"]+\.[a-z]{2,}\z/i
+
+    def self.ensure_fields_column!
+      return @fields_column if defined?(@fields_column) && @fields_column
+      DB.exec("ALTER TABLE landing_page_leads ADD COLUMN IF NOT EXISTS fields jsonb NOT NULL DEFAULT '{}'::jsonb")
+      @fields_column = true
+    rescue => e
+      Rails.logger.warn("[#{PLUGIN_NAME}] fields column: #{e.class}: #{e.message}")
+      false
+    end
 
     def self.gen_token
       SecureRandom.urlsafe_base64(18) # 24 chars, fits string(32)
@@ -74,7 +93,8 @@ after_initialize do
       arrival = request.query_parameters || {}
       visit_token = ::LandingPages.gen_token
 
-      unless preview
+      # The redirect back from POST /lp/:slug/form (?lp_form=sent|invalid|…) is not a new visit.
+      unless preview || arrival["lp_form"].present?
         begin
           DB.exec(<<~SQL, bind_visit(slug, visit_token, arrival))
             INSERT INTO landing_page_visits
@@ -93,6 +113,7 @@ after_initialize do
       phone_value = arrival[phone_param].to_s
 
       ctx = {
+        form_state: ::LandingPages::FORM_STATES.include?(arrival["lp_form"].to_s) ? arrival["lp_form"].to_s : "",
         base_url: request.base_url,
         slug: slug,
         visit_token: visit_token,
@@ -113,6 +134,72 @@ after_initialize do
     rescue => e
       Rails.logger.warn("[#{::LandingPages::PLUGIN_NAME}] show error: #{e.class}: #{e.message}")
       render(plain: "error", status: 500)
+    end
+
+    # -- POST /lp/:slug/form (0.4.0) ---------------------------------------
+    # Plain HTML form, no JavaScript (the forum's CSP blocks inline scripts on these pages, so the lpStart() flow below
+    # never runs). Stores name / email / company / phone / best_time / message (FORM_FIELDS) + the picked interest,
+    # copies the arrival data (UTMs, email_id, referrer) from the visit row, then 303-redirects to
+    # /lp/:slug?lp_form=sent|invalid|error#lp-form; the page shows the matching message via {{form_state}}.
+    # Spam: honeypot field "website" (silently dropped), < FORM_MIN_SECONDS after the page view, FORM_PER_IP_HOUR per IP.
+    def submit_form
+      return not_found unless SiteSetting.landing_pages_enabled
+
+      slug = params[:slug].to_s
+      page = ::LandingPages::Store.find(slug)
+      return not_found unless page&.enabled
+
+      back = ->(state) { redirect_to("/lp/#{slug}?lp_form=#{state}#lp-form", status: 303) }
+
+      fields = {}
+      ::LandingPages::FORM_FIELDS.each do |key, max|
+        val = params[key].to_s.gsub(/\r\n?/, "\n").strip[0, max]
+        fields[key] = val if val.present?
+      end
+      return back.call("invalid") if fields["name"].blank? || !fields["email"].to_s.match?(::LandingPages::EMAIL_RE)
+
+      return back.call("sent") if params[:website].present? # honeypot: bots get the normal "thanks"
+
+      visit_token = params[:visit_token].to_s[/\A[A-Za-z0-9_-]{8,32}\z/]
+      visit =
+        if visit_token
+          DB.query(<<~SQL, visit_token: visit_token, slug: slug).first
+            SELECT id, url_params::text AS url_params, query_string, landing_url, referrer,
+                   EXTRACT(EPOCH FROM (NOW() - created_at)) AS age_s
+            FROM landing_page_visits WHERE visit_token = :visit_token AND page_slug = :slug
+          SQL
+        end
+      return back.call("sent") if visit && visit.age_s.to_f < ::LandingPages::FORM_MIN_SECONDS
+
+      begin
+        RateLimiter.new(nil, "lp-form-#{request.remote_ip}", ::LandingPages::FORM_PER_IP_HOUR, 1.hour).performed!
+      rescue RateLimiter::LimitExceeded
+        return back.call("error")
+      end
+
+      return back.call("error") unless ::LandingPages.ensure_fields_column!
+
+      interests = ::LandingPages::Store.sanitize_interests(page, params[:interest]).join(",")
+      DB.exec(<<~SQL,
+        INSERT INTO landing_page_leads
+          (lead_token, visit_token, visit_id, page_slug, status, phone, interests, time_on_page_ms,
+           url_params, query_string, landing_url, referrer, user_agent, ip, discourse_user_id, fields, created_at, updated_at)
+        VALUES
+          (:lead_token, :visit_token, :visit_id, :page_slug, 'form', :phone, :interests, :time_ms,
+           CAST(:url_params AS jsonb), :query_string, :landing_url, :referrer, :user_agent, :ip, :uid,
+           CAST(:fields AS jsonb), NOW(), NOW())
+      SQL
+        lead_token: ::LandingPages.gen_token, visit_token: visit_token, visit_id: visit&.id, page_slug: slug,
+        phone: fields["phone"], interests: interests, time_ms: visit ? (visit.age_s.to_f * 1000).round : nil,
+        url_params: visit&.url_params.presence || "{}", query_string: visit&.query_string.to_s,
+        landing_url: visit&.landing_url.to_s, referrer: (visit&.referrer.presence || request.referer).to_s,
+        user_agent: request.user_agent.to_s, ip: request.remote_ip.to_s, uid: lookup_user_id,
+        fields: JSON.generate(fields))
+      no_store!
+      back.call("sent")
+    rescue => e
+      Rails.logger.warn("[#{::LandingPages::PLUGIN_NAME}] submit_form error: #{e.class}: #{e.message}")
+      redirect_to("/lp/#{params[:slug].to_s[/\A[a-z0-9-]{1,64}\z/]}?lp_form=error#lp-form", status: 303)
     end
 
     # -- POST /lp/:slug/lead ----------------------------------------------
@@ -304,7 +391,7 @@ after_initialize do
     def dump(table)
       rows = DB.query_hash("SELECT * FROM #{table} ORDER BY id DESC LIMIT 500")
       rows.each do |r|
-        %w[url_params].each do |k|
+        %w[url_params fields].each do |k|
           next unless r.key?(k) && r[k].is_a?(String)
           r[k] = (JSON.parse(r[k]) rescue r[k])
         end
@@ -323,6 +410,8 @@ after_initialize do
 
     post    "/:slug/lead/:token/interests" => "pages#update_interests", constraints: { slug: /[a-z0-9-]+/ }
     options "/:slug/lead/:token/interests" => "pages#options"
+
+    post    "/:slug/form" => "pages#submit_form", constraints: { slug: /[a-z0-9-]+/ }
 
     post    "/:slug/lead" => "pages#create_lead", constraints: { slug: /[a-z0-9-]+/ }
     options "/:slug/lead" => "pages#options"

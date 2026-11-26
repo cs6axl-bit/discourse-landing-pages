@@ -33,6 +33,10 @@ module LandingPages
         "phone_line" => phone_line(ctx),
         "visit_token" => h(ctx[:visit_token]),
         "title" => h(page.title),
+        # 0.4.0 no-JS form: <form method="post" action="{{form_action}}"> + <div data-lp-form="{{form_state}}">
+        # (state = sent | invalid | error after the redirect back, else empty; the page's CSS shows the matching message)
+        "form_action" => h("/lp/#{ctx[:slug]}/form"),
+        "form_state" => h(ctx[:form_state].to_s),
       }
 
       body = page.html_body.to_s.gsub(PLACEHOLDER_RE) { fragments[Regexp.last_match(1)] || "" }
